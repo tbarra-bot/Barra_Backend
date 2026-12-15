@@ -7,177 +7,173 @@ import {
 
 import { DatabaseService } from '../database/database.service';
 
-import {
-  ResultSetHeader,
-  RowDataPacket,
-} from 'mysql2/promise';
-
 @Injectable()
 export class MenuItemsService {
   constructor(
-    private readonly db: DatabaseService,
+    private readonly databaseService: DatabaseService,
   ) {}
 
-  private pool() {
-    return this.db.getPool();
-  }
+  async create(data: any) {
+    const {
+      item_name,
+      category,
+      description,
+      price,
+      availability,
+      availability_status,
+    } = data;
 
-  private readonly allowedFields = [
-    'item_name',
-    'category',
-    'description',
-    'price',
-    'availability_status',
-  ];
-
-  private validateBody(body: Record<string, any>) {
     if (
-      !body ||
-      typeof body !== 'object' ||
-      Array.isArray(body)
+      !item_name ||
+      !category ||
+      price === undefined ||
+      price === null ||
+      !Number.isFinite(Number(price))
     ) {
       throw new BadRequestException(
-        'Invalid request body',
+        'Valid item_name, category, and price are required',
       );
     }
 
-    const entries = Object.entries(body).filter(
-      ([, value]) => value !== undefined,
-    );
-
-    if (entries.length === 0) {
-      throw new BadRequestException(
-        'At least one valid field is required',
-      );
-    }
-
-    const invalidField = entries.find(
-      ([key]) => !this.allowedFields.includes(key),
-    );
-
-    if (invalidField) {
-      throw new BadRequestException(
-        `Invalid field: ${invalidField[0]}`,
-      );
-    }
-
-    return entries;
-  }
-
-  async create(body: Record<string, any>) {
-    const entries = this.validateBody(body);
-
-    const requiredFields = [
-      'item_name',
-      'category',
-      'price',
-    ];
-
-    for (const field of requiredFields) {
-      if (
-        body[field] === undefined ||
-        body[field] === null ||
-        body[field] === ''
-      ) {
-        throw new BadRequestException(
-          `${field} is required`,
-        );
-      }
-    }
-
-    const columns = entries.map(
-      ([key]) => `\`${key}\``,
-    );
-
-    const placeholders = entries
-      .map(() => '?')
-      .join(', ');
-
-    const values = entries.map(
-      ([, value]) => value,
-    );
+    const finalAvailability =
+      availability !== undefined
+        ? Number(availability) === 1 ? 1 : 0
+        : availability_status === 'Unavailable'
+          ? 0
+          : 1;
 
     const sql = `
-      INSERT INTO menu_item (${columns.join(', ')})
-      VALUES (${placeholders})
+      INSERT INTO menu_items
+      (item_name, category, description, price, availability)
+      VALUES (?, ?, ?, ?, ?)
     `;
 
-    const [result] =
-      await this.pool().execute<ResultSetHeader>(
-        sql,
-        values,
-      );
+    const [result]: any =
+      await this.databaseService.getPool().execute(sql, [
+        item_name.trim(),
+        category.trim(),
+        description || null,
+        Number(price),
+        finalAvailability,
+      ]);
 
     return this.findOne(result.insertId);
   }
 
   async findAll() {
-    const [rows] =
-      await this.pool().execute<RowDataPacket[]>(
-        'SELECT * FROM menu_item ORDER BY item_id ASC',
-      );
+    const sql = `
+      SELECT
+        id AS item_id,
+        item_name,
+        category,
+        description,
+        price,
+        availability,
+        CASE
+          WHEN availability = 1 THEN 'Available'
+          ELSE 'Unavailable'
+        END AS availability_status
+      FROM menu_items
+      ORDER BY id ASC
+    `;
+
+    const [rows]: any =
+      await this.databaseService.getPool().execute(sql);
 
     return rows;
   }
 
   async findOne(id: number) {
-    const [rows] =
-      await this.pool().execute<RowDataPacket[]>(
-        'SELECT * FROM menu_item WHERE item_id = ? LIMIT 1',
-        [id],
-      );
+    const sql = `
+      SELECT
+        id AS item_id,
+        item_name,
+        category,
+        description,
+        price,
+        availability,
+        CASE
+          WHEN availability = 1 THEN 'Available'
+          ELSE 'Unavailable'
+        END AS availability_status
+      FROM menu_items
+      WHERE id = ?
+      LIMIT 1
+    `;
 
-    if (rows.length === 0) {
-      throw new NotFoundException(
-        'Menu item not found',
-      );
+    const [rows]: any =
+      await this.databaseService.getPool().execute(sql, [id]);
+
+    if (!rows.length) {
+      throw new NotFoundException('Menu item not found');
     }
 
     return rows[0];
   }
 
-  async update(
-    id: number,
-    body: Record<string, any>,
-  ) {
-    const entries = this.validateBody(body);
+  async update(id: number, data: any) {
+    await this.findOne(id);
 
-    const assignments = entries.map(
-      ([key]) => `\`${key}\` = ?`,
-    );
+    const updates: string[] = [];
+    const values: any[] = [];
 
-    const values = entries.map(
-      ([, value]) => value,
-    );
+    const allowedFields = [
+      'item_name',
+      'category',
+      'description',
+      'price',
+    ];
+
+    for (const field of allowedFields) {
+      if (data[field] !== undefined) {
+        updates.push(`${field} = ?`);
+
+        values.push(
+          field === 'price'
+            ? Number(data[field])
+            : data[field],
+        );
+      }
+    }
+
+    if (data.availability !== undefined) {
+      updates.push('availability = ?');
+      values.push(Number(data.availability) === 1 ? 1 : 0);
+    } else if (data.availability_status !== undefined) {
+      updates.push('availability = ?');
+      values.push(
+        data.availability_status === 'Available' ? 1 : 0,
+      );
+    }
+
+    if (updates.length === 0) {
+      throw new BadRequestException(
+        'No fields provided for update',
+      );
+    }
 
     values.push(id);
 
     const sql = `
-      UPDATE menu_item
-      SET ${assignments.join(', ')}
-      WHERE item_id = ?
+      UPDATE menu_items
+      SET ${updates.join(', ')}
+      WHERE id = ?
     `;
 
-    await this.pool().execute<ResultSetHeader>(
-      sql,
-      values,
-    );
+    await this.databaseService.getPool().execute(sql, values);
 
     return this.findOne(id);
   }
 
   async remove(id: number) {
-    const [result] =
-      await this.pool().execute<ResultSetHeader>(
-        'DELETE FROM menu_item WHERE item_id = ?',
-        [id],
-      );
+    await this.findOne(id);
 
-    if (result.affectedRows === 0) {
-      throw new NotFoundException(
-        'Menu item not found',
-      );
-    }
+    const sql = `
+      DELETE FROM menu_items
+      WHERE id = ?
+    `;
+
+    await this.databaseService.getPool().execute(sql, [id]);
 
     return {
       message: 'Menu item deleted successfully',

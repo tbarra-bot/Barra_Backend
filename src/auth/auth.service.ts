@@ -1,3 +1,4 @@
+
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { UsersService } from '../users/users.service';
 import * as bcrypt from 'bcryptjs';
@@ -12,7 +13,14 @@ export class AuthService {
   ) {}
 
   async validateUser(username: string, pass: string) {
-    const user = await this.usersService.findByUsername(username);
+    const cleanUsername = username.trim();
+    const user = await this.usersService.findByUsername(cleanUsername);
+
+    console.log('LOGIN CHECK:', {
+      username: cleanUsername,
+      userFound: !!user,
+      passwordHashExists: !!user?.password,
+    });
 
     if (!user) {
       return null;
@@ -20,24 +28,24 @@ export class AuthService {
 
     const valid = await bcrypt.compare(pass, user.password);
 
-    if (valid) {
-      return {
-        id: user.id,
-        username: user.username,
-        role: user.role,
-      };
+    console.log('PASSWORD MATCH:', valid);
+
+    if (!valid) {
+      return null;
     }
 
-    return null;
+    return {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+    };
   }
 
-  async login(
-    user: {
-      id: number;
-      username: string;
-      role: string;
-    },
-  ) {
+  async login(user: {
+    id: number;
+    username: string;
+    role: string;
+  }) {
     const payload = {
       sub: user.id,
       username: user.username,
@@ -55,10 +63,7 @@ export class AuthService {
       },
     );
 
-    await this.usersService.setRefreshToken(
-      user.id,
-      refreshToken,
-    );
+    await this.usersService.setRefreshToken(user.id, refreshToken);
 
     return {
       accessToken,
@@ -85,17 +90,7 @@ export class AuthService {
         throw new UnauthorizedException('Invalid refresh token');
       }
 
-      const user = await this.usersService.findById(
-        Number(decoded.sub),
-      );
-
-      if (!user) {
-        throw new UnauthorizedException('Invalid refresh token');
-      }
-
-      const found = await this.usersService.findByRefreshToken(
-        refreshToken,
-      );
+      const found = await this.usersService.findByRefreshToken(refreshToken);
 
       if (!found) {
         throw new UnauthorizedException('Invalid refresh token');
@@ -127,10 +122,8 @@ export class AuthService {
         accessToken,
         refreshToken: newRefreshToken,
       };
-    } catch (err) {
-      throw new UnauthorizedException(
-        'Could not refresh tokens',
-      );
+    } catch {
+      throw new UnauthorizedException('Could not refresh tokens');
     }
   }
 }
